@@ -42,7 +42,9 @@ namespace PrintIt.WebHost {
                     .ValidateDataAnnotations()
                     .ValidateOnStart();
 
-            PdfLibrary.EnsureInitialized();
+            if (OperatingSystem.IsWindows()) {
+                PdfLibrary.EnsureInitialized();
+            }
 
             services.AddPrintIt();
 
@@ -99,7 +101,9 @@ namespace PrintIt.WebHost {
 
             services.AddControllers();
 
-            ConfigureJwtServices(services);
+            if (AppSettings.JwtTokenKey != null) {
+                ConfigureJwtServices(services);
+            }
 
 
         }

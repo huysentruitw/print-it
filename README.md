@@ -1,26 +1,92 @@
 # print-it
 
-Windows service for printing files to a local or network printer in the background.
+HTTP service for printing PDF, DOCX and image files. The web host runs on
+Windows and on Linux using CUPS and IPP printers.
 
 > Note: This repository differs from the upstream repo in a few key ways.
  * The route paths for the service now start with api/
- * The app can also be hosted as a normal web app instead of a windows service
+ * The app is hosted as a web application rather than a Windows service
  * Supports multiple file types (.pdf, .docx, images)
 
-## Usage instructions
- ### Host as Service
-1. Download the project, build it
-2. Get the executable for your build from .\src\PrintIt.ServiceHost\bin place the package where you can find it. f.e. C:\print-it
-3. Create print-it as a Windows service from an elevated command line: `sc create "PrintIt" binPath="C:\print-it\PrintIt.ServiceHost.exe" start=auto`
-4. Start the service from the command line: `sc start PrintIt`
-5. Check if the service is listening on port 7000 by running: `netstat -a | find ":7000"`
+## Linux container
 
-By default, _PrintIt.ServiceHost_ is listening on http://localhost:7000. The endpoint is configurable in _appsettings.json_.
+The Linux image includes CUPS, PDF filters and LibreOffice. It supports
+driverless IPP Everywhere printers reachable from the container over `ipp://`
+or `ipps://`. Windows printer shares and Windows printer drivers are not
+supported on Linux.
 
- ### Host as Web App
-1. Download the project, build it
-2. Get the executable for your build from .\src\PrintIt.WebHost\bin 
-3. Host as you'd like
+Build locally with `docker build -t printit .`. Once the container workflow has
+published a public package, the image can also be pulled as
+`ghcr.io/dgwaldo/print-it:latest`.
+
+In Portainer, deploy a stack like this (replace the image with `printit` if
+using a locally built image):
+
+```yaml
+services:
+  printit:
+    image: ghcr.io/dgwaldo/print-it:latest
+    ports:
+      - "8080:8080"
+    environment:
+      AllowedCors: "https://your-web-app.example"
+      # JwtTokenKey: supply through your secret management system
+    volumes:
+      - printit-cups-config:/etc/cups
+      - printit-cups-spool:/var/spool/cups
+    restart: unless-stopped
+volumes:
+  printit-cups-config:
+  printit-cups-spool:
+```
+
+The volumes preserve installed queues and pending jobs across container
+recreation. Stop the container gracefully: CUPS periodically writes queue
+changes, so an abrupt termination can lose recent changes. Protect the volumes
+because spool files can contain document contents.
+The container must be able to resolve and reach each printer. This image runs
+the CUPS scheduler as root and the web application as an unprivileged user.
+
+**Secure the API:** without `JwtTokenKey`, the existing API accepts requests
+without authentication, including printer management and print submissions.
+Keep it on a trusted network and protect it with authentication and TLS at a
+reverse proxy, or configure the existing JWT authentication (whose issuer and
+audience are currently `https://ams.agmotion.com`). Do not expose port 8080
+directly to the internet. RabbitMQ settings can be supplied as
+`RabbitMqSettings__Host`, `RabbitMqSettings__Username`, and
+`RabbitMqSettings__Password`. Configuration uses standard .NET environment
+variables; keep passwords and tokens out of source control.
+
+Register a printer using its IPP Everywhere URI, for example:
+
+```sh
+curl -X POST --get --data-urlencode "printerPath=ipp://printer.example/ipp/print" \
+  http://localhost:8080/api/printers/install
+curl http://localhost:8080/api/printers/list
+curl -X POST -F "File=@document.pdf;type=application/pdf" \
+  -F "PrinterPath=ipp://printer.example/ipp/print" \
+  -F "PageRange=1-3" -F "Duplex=true" http://localhost:8080/api/print
+```
+
+Install returns after CUPS has configured the printer. List returns CUPS queue
+names; both the original IPP URI and the returned queue name can be used to
+print or uninstall. Use the `printerPath` query parameter with
+`DELETE /api/printers/uninstall` to remove a queue. Printer URIs containing
+credentials are not accepted. The API reports successful *submission* to
+CUPS, not confirmed physical output. CUPS and the printer determine support
+for duplex, paper handling and image formats. Linux accepts PDF, DOCX, JPEG,
+PNG, GIF, BMP and TIFF; DOCX formatting may differ from Windows because
+LibreOffice performs the conversion.
+
+GitHub Actions builds and smoke-tests the image on pull requests and publishes
+`latest` from `develop` and version tags from `v*` tags. The first published
+package may need its visibility set to public in GitHub Packages before
+anonymous pulls work.
+
+## Windows usage
+Build and publish `PrintIt.WebHost`, or download the Windows web host archive
+from a GitHub release. The archive is a self-contained Windows x64 web app,
+not a Windows service.
 
 > Note: A few things to beware of:
 A user profile is needed to register printers. 
@@ -44,9 +110,10 @@ To print to a given printer, post a multipart form to this end-point with the fo
 
 Field Name   | Required           | Content
 ------------ | ------------------ | ---------
-PdfFile      | :heavy_check_mark: | The PDF file to print (Content-type: application/pdf)
-PrinterPath  | :heavy_check_mark: | The UNC-path of the printer to send the PDF to
+File         | :heavy_check_mark: | The file to print, with its content type
+PrinterPath  | :heavy_check_mark: | Windows printer name, or Linux IPP URI/CUPS queue name
 PageRange    |                    | An optional page range string (f.e. "1-5", "1, 3", "1, 4-8", "2-", "-5")
+Duplex       |                    | `true` for two-sided, long-edge printing when supported
 
 ## PDFium
 
